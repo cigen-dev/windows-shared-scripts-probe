@@ -1,0 +1,17 @@
+image: windows-latest
+modules: [java]
+inputs: ["lib/src/**"]
+steps:
+  - run:
+      name: Show the line endings the checkout gave
+      shell: bash
+      command: |
+        git config --show-origin --get core.autocrlf
+        for file in .github/cigen/install.sh .github/cigen/record.sh .github/cigen/steps/*.sh; do
+          if grep -q "$(printf '\r')" "$file"; then echo "CRLF: $file"; exit 1; fi
+          printf '%s %s\n' "$(sha256sum < "$file" | cut -d ' ' -f 1)" "$file"
+        done
+    trust_inputs: "It only reads cigen's generated scripts and git's settings, and writes nothing"
+  - run:
+      name: Build
+      command: mvn -B -q package

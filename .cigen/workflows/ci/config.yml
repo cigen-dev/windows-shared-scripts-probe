@@ -1,0 +1,6 @@
+github:
+  on:
+    push:
+      branches: [main]
+  env:
+    CIGEN_RELEASE_URL: https://github.com/cigen-dev/windows-shared-scripts-probe/releases/download
