@@ -1,0 +1,17 @@
+[package]
+name = "cigen-provider-circleci"
+version = "0.4.0"
+edition = "2024"
+description = "CircleCI provider plugin for cigen"
+license = "MIT"
+authors = ["DocSpring Inc"]
+
+[dependencies]
+anyhow = { workspace = true }
+cigen-filterpattern = { version = "0.1.0", path = "../../crates/filterpattern" }
+serde_yaml = "0.9.34"
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+
+[dependencies.cigen]
+path = "../../"

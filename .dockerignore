@@ -1,0 +1,14 @@
+target
+.git
+node_modules
+docs
+docspring
+.circleci
+.cursor
+.vscode
+.renamify
+build
+*.DS_Store
+integration_tests
+docs/**
+docspring/**

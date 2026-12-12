@@ -1,0 +1,83 @@
+# Publishes the release for a version tag. A manual run (workflow_dispatch) only builds and
+# checks the archives: it creates no release and no tag.
+image: ubuntu-latest
+
+needs:
+  - release_build
+
+checkout:
+  fetch-depth: 0
+  fetch-tags: true
+
+steps:
+  - name: Download archives
+    uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+    with:
+      path: dist
+      pattern: cigen-*
+      merge-multiple: true
+
+  - run:
+      name: Check the tag matches Cargo.toml
+      command: |
+        set -e
+        VERSION=$(grep -E '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
+        TAG="${GITHUB_REF#refs/tags/}"
+        if [ "$TAG" != "v$VERSION" ]; then
+          echo "Tag $TAG doesn't match v$VERSION from Cargo.toml" >&2
+          exit 1
+        fi
+        echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+        echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+  - run:
+      name: Verify checksums
+      command: |
+        set -e
+        cd dist
+        set -- ./*.tar.gz
+        if [ "$#" -ne 6 ]; then
+          echo "Expected 6 archives, found $#: $*" >&2
+          exit 1
+        fi
+        sha256sum -c ./*.sha256
+
+  - run:
+      name: Write release notes
+      command: |
+        set -e
+        # The version's section of CHANGELOG.md, then how to install it.
+        awk -v heading="## $RELEASE_VERSION" '
+          index($0, heading) == 1 { found = 1; next }
+          found && /^## / { exit }
+          found { print }
+        ' CHANGELOG.md > notes.md
+        if ! grep -q '[^[:space:]]' notes.md; then
+          echo "CHANGELOG.md has no section for $RELEASE_VERSION" >&2
+          exit 1
+        fi
+        cat >> notes.md <<EOF
+
+        ## Install
+
+            curl -fsSL https://cigen.dev/install.sh | sh -s -- $RELEASE_VERSION
+
+        On Windows, run it in Git Bash. Or download the archive for your platform below. Each holds \`cigen\` and its
+        provider plugins, which go in the same directory, and has a \`.sha256\` beside it.
+        EOF
+
+  - name: Create GitHub Release
+    uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+    with:
+      tag_name: ${{ env.RELEASE_TAG }}
+      name: cigen ${{ env.RELEASE_VERSION }}
+      body_path: notes.md
+      prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
+      files: |
+        dist/*.tar.gz
+        dist/*.sha256
+
+github:
+  if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  permissions:
+    contents: write

@@ -1,0 +1,38 @@
+{
+  "editor.defaultFormatter": "esbenp.prettier-vscode",
+  "[javascript][typescript][javascriptreact][typescriptreact][json][jsonc][css][graphql]": {
+    "editor.defaultFormatter": "biomejs.biome"
+  },
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "editor.formatOnSave": true,
+  "editor.formatOnPaste": true,
+  "emmet.showExpandedAbbreviation": "never",
+  "editor.codeActionsOnSave": {
+    "source.fixAll.biome": "explicit",
+    "source.organizeImports.biome": "explicit"
+  },
+  "yaml.schemas": {
+    "./schemas/v1/cigen.schema.json": [
+      "cigen.yml",
+      "**/cigen.yml",
+      ".cigen/config.yml",
+      ".cigen/config/*.yml",
+      "integration_tests/*/.cigen/config.yml",
+      "integration_tests/*/.cigen/config/*.yml"
+    ],
+    "./schemas/v1/workflow.schema.json": [
+      ".cigen/workflows/*.yml",
+      ".cigen/workflows/*/config.yml",
+      "integration_tests/*/.cigen/workflows/*.yml",
+      "integration_tests/*/.cigen/workflows/*/config.yml"
+    ],
+    "./schemas/v1/job.schema.json": [
+      ".cigen/workflows/*/jobs/**/*.yml",
+      "integration_tests/*/.cigen/workflows/*/jobs/**/*.yml"
+    ],
+    "./schemas/v1/command.schema.json": [
+      ".cigen/commands/*.yml",
+      "integration_tests/*/.cigen/commands/*.yml"
+    ]
+  }
+}

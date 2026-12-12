@@ -1,0 +1,23 @@
+provider: [github, circleci]
+workflows:
+  ci:
+    github:
+      on:
+        push:
+          branches: [main]
+        pull_request:
+    jobs:
+      e2e:
+        image: cimg/node:22.12.0
+        modules: [node, playwright]
+        inputs: ["src/**", "e2e/**"]
+        steps:
+          - run: pnpm exec playwright test
+      cross_browser:
+        image: cimg/node:22.12.0
+        modules:
+          - node
+          - playwright: { browsers: [firefox, webkit], deb_cache: false }
+        inputs: ["src/**", "e2e/**"]
+        steps:
+          - run: pnpm exec playwright test --project firefox --project webkit

@@ -1,0 +1,10 @@
+image: cimg/node:18.20
+steps:
+  - run:
+      name: Echo lint
+      command: |
+        node --version
+        echo "lint ok"
+
+circleci:
+  resource_class: small

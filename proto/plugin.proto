@@ -1,0 +1,466 @@
+syntax = "proto3";
+
+package cigen.plugin.v1;
+
+// ============================================================================
+// Handshake & Plugin Info
+// ============================================================================
+
+// Initial message from core to plugin
+message Hello {
+  uint32 core_protocol = 1;    // Protocol version (e.g., 1)
+  string core_version = 2;      // Semantic version (e.g., "0.2.0")
+  map<string, string> env = 3;  // Environment variables
+}
+
+// Plugin responds with its metadata
+message PluginInfo {
+  string name = 1;                     // e.g., "provider/github"
+  string version = 2;                  // e.g., "1.2.3"
+  uint32 protocol = 3;                 // Must match core_protocol
+  repeated string capabilities = 4;    // ["provider:github", "cache:native"]
+  repeated string requires = 5;        // ["lang:*"] - dependencies
+  repeated string conflicts_with = 6;  // ["provider:*"] - mutual exclusions
+  map<string, string> metadata = 7;    // Optional key-value metadata
+}
+
+// ============================================================================
+// Detection Phase
+// ============================================================================
+
+message DetectRequest {
+  RepoSnapshot repo = 1;  // Repository snapshot
+}
+
+message RepoSnapshot {
+  string root_path = 1;              // Absolute path to repo root
+  repeated string files = 2;         // List of all files (relative paths)
+  GitInfo git = 3;                   // Git metadata
+  map<string, bytes> file_cache = 4; // Cache of frequently-checked files
+}
+
+message GitInfo {
+  string branch = 1;
+  string commit_sha = 2;
+  bool is_dirty = 3;
+  repeated string tags = 4;
+}
+
+message DetectResult {
+  repeated string signals = 1;     // ["ruby_detected", "has_gemfile"]
+  map<string, string> facts = 2;   // {"ruby_version": "3.3.0"}
+  float confidence = 3;            // 0.0-1.0 score for auto-enable
+  repeated Diagnostic diagnostics = 4;
+}
+
+// ============================================================================
+// Planning Phase
+// ============================================================================
+
+message PlanRequest {
+  repeated string capabilities = 1;    // All available capabilities from plugins
+  map<string, string> facts = 2;       // Aggregated facts from detect phase
+  CigenSchema schema = 3;              // Parsed cigen.yml
+  map<string, string> flags = 4;       // CLI flags and config overrides
+  RepoSnapshot repo = 5;               // Repository snapshot (for file reads)
+}
+
+// Simplified CigenSchema - represents the parsed cigen.yml
+message CigenSchema {
+  string version = 1;                  // Schema version
+  ProjectConfig project = 2;
+  map<string, string> variables = 3;
+  repeated JobDefinition jobs = 4;
+  map<string, CacheDefinition> caches = 5;
+  map<string, RunnerDefinition> runners = 6;
+  repeated OutputConfig outputs = 7;
+  repeated WorkflowDefinition workflows = 8;
+  map<string, StringList> source_file_groups = 9;
+  map<string, CommandDefinition> commands = 10;
+  map<string, string> provider_config = 11;
+  string raw_config_yaml = 12;
+  // The config's path from the project root, as written after `--config` (`cigen.yml`, `.cigen`)
+  string config_file = 13;
+  // The job that builds cigen and uploads it as the `cigen-bin` artifact; empty to install the
+  // release that generated the workflow
+  string cigen_install_job = 14;
+  // An HTTP pass-record store's base URL for `skip: planner` workflows; empty for the GitHub
+  // Actions cache
+  string pass_store_url = 15;
+  // The key generation for `pass_store_url`
+  uint32 pass_store_generation = 16;
+  // Set when `pass_store_url` is `s3://<bucket>/<prefix>`: the bucket's settings
+  S3PassStore pass_store_s3 = 17;
+  // `act: { node: true }`: give jobs whose actions need Node a step that installs it under `act`
+  bool act_node = 18;
+  // Set when the config defines commit flags (`flags:`): the CircleCI setup job reads them with
+  // `cigen flags`.
+  bool commit_flags = 19;
+  // Each commit flag's pipeline parameter (`flags: { <name>: { parameter } }`), by flag: the
+  // CircleCI setup declares each as a boolean and passes the flags of those set to `cigen flags`.
+  map<string, string> flag_parameters = 22;
+  // The project's path from where CI runs the generated steps (the output directory, its
+  // checkout's root), `/`-separated: generated `cigen` commands pass it as `--base-dir`. Empty or
+  // `.` when that's the project itself.
+  string base_dir = 20;
+  // The folders, from the project's root, that a sparse planner checkout holds beside the config:
+  // those of the image build jobs' inputs and of the scripts their command inputs run, which the
+  // plan runs to fill in the images' tags.
+  repeated string planner_reads = 21;
+}
+
+// An S3-compatible bucket of passes (`pass_store: { s3 }`)
+message S3PassStore {
+  string region = 1;
+  // The S3 API's base URL; empty for AWS's regional endpoint
+  string endpoint = 2;
+  // The branches whose pushes record; empty for the repository's default branch
+  repeated string trusted_branches = 3;
+  // The environment holding the write key
+  string write_environment = 4;
+}
+
+message WorkflowDefinition {
+  string id = 1;
+  string yaml = 2;
+  repeated WorkflowCondition run_when = 3;
+  // The runner labels of the planner and the gate with `skip: planner`; empty for `ubuntu-latest`
+  repeated string planner_runs_on = 4;
+  // The workflow's `triggers:` as YAML (`schema::Triggers`); empty when it has none
+  string triggers_yaml = 5;
+  // `planner: { checkout: sparse }`: the planner checks out sparse and blobless
+  bool planner_sparse_checkout = 6;
+  // `planner: { gate_name }`: the gate's job `name:`, the check it reports under; empty for its id
+  string planner_gate_name = 7;
+}
+
+message WorkflowCondition {
+  WorkflowConditionKind kind = 1;
+  string key = 2;
+  string equals_yaml = 3;
+  string provider = 4;
+  string expression = 5;
+}
+
+enum WorkflowConditionKind {
+  WORKFLOW_CONDITION_KIND_UNSPECIFIED = 0;
+  WORKFLOW_CONDITION_KIND_PARAMETER = 1;
+  WORKFLOW_CONDITION_KIND_VARIABLE = 2;
+  WORKFLOW_CONDITION_KIND_ENV = 3;
+  WORKFLOW_CONDITION_KIND_EXPRESSION = 4;
+}
+
+message StringList {
+  repeated string values = 1;
+}
+
+message ProjectConfig {
+  string name = 1;
+  string default_runner = 2;
+}
+
+message JobDefinition {
+  string id = 1;                       // Job identifier (e.g., "test")
+  repeated string needs = 2;           // Job dependencies
+  map<string, MatrixValue> matrix = 3; // Matrix dimensions
+  repeated Step steps = 5;             // Job steps
+  SkipConfig skip_if = 6;              // Conditional skip rules
+  string runner = 7;                   // Runner class
+  map<string, string> env = 8;         // Environment variables
+  string image = 9;                    // Docker image or runner (e.g., "rust:latest")
+  string workflow = 10;                // Workflow this job belongs to (e.g., "ci", "release")
+  map<string, string> checkout = 11;   // Checkout overrides (serialized values)
+  map<string, string> extra = 12;      // Additional metadata (serialized values)
+  repeated string source_files = 13;   // Expanded source file patterns
+  repeated string services = 15;       // Declared service containers
+  repeated MatrixRow matrix_rows = 16; // Explicit matrix rows (alternative to dimensions)
+  string stage = 17;                   // Stage this job belongs to
+  string modules_digest = 18;          // Digest of the job's module expansions, passed to `cigen hash`
+  bool skip_flow = 19;                 // Whether the job gets a skip flow (`cigen::skip_flow`)
+  string config_id = 20;               // The job's id in the config (`build/test`), which `cigen hash --job` takes; `id` is the name it's generated as (`test`)
+  string matrix_entry = 21;            // A cigen `matrix:` instance's entry as JSON, which `cigen hash --matrix` takes; empty otherwise
+  string skip_mode = 22;               // How a job with `skip_flow` skips: "planner" (its workflow's planner job decides) or "in_job" (it checks its own pass)
+  repeated string after = 23;          // The subset of `needs` the job consumes nothing from (its `after`): a planned run may skip one while this job runs
+  bool action_refs = 24;               // Whether hashing the job resolves an action's tag or branch (`uses: owner/repo@v1`), whose commit a plan hands it
+  string runner_platform = 25;         // GitHub: the platform a job whose `runs-on` cigen can't resolve states (`linux-x64`); empty otherwise
+  repeated string default_runs_on = 26; // The runner labels the job takes from its workflow's `runs_on` (it names no runner of its own); empty for none
+  bool always_run = 27;                 // `always_run: true`: the job has no skip flow of its own (`skip_flow` is false), though the jobs that need it may
+  repeated string run_if_flag = 28;     // The commit flags the job waits for (`run_if_flag`): it runs only when the commit sets one; empty for an ordinary job
+  repeated string artifacts = 29;       // The paths of the job's `artifacts:`, the outputs a job that skips restores for the jobs that need it; empty for none
+  repeated string restores = 30;        // The needs whose `artifacts:` the job restores in place of running them, from which it takes nothing else; empty for none
+  repeated uint32 module_steps = 31;    // The indexes in `steps` of the steps the job's modules added (`schema::Job::module_steps`); empty for none
+  repeated string module_job_keys = 32; // The keys of `extra` the job's modules set (`schema::Job::module_github_keys`); empty for none
+  bool command_inputs = 33;             // Whether the job lists a command input (#242), its groups' included, whose output a plan hands it
+  bool command_env = 34;                // Whether one of those has `name:`: its hash step gives the output to the job's steps (`cigen hash --export-env`)
+  bool when_skipped = 35;               // The job has `when_skipped:`: steps that run in its place when it skips (#545)
+  bool when_skipped_checkout = 36;      // `when_skipped: { checkout: true }`: the stand-in checks the repository out first
+  repeated Step when_skipped_steps = 37; // The stand-in's steps
+  RunnerSpeedups runner_speedups = 40;  // GitHub only: the machine settings the job's first step applies (`runner_speedups:`); unset elsewhere
+  LocalClone local_clone = 41;          // GitHub only: the mirrors the job's checkout borrows objects from on a self-hosted runner (`local_clone:`); unset when off
+  string refused = 38;                  // A job with no skip flow because of a step cigen refuses (one that runs every time anyway, `always_run`): that step, where it is and why (`cigen::inputs::trust::first_refused`); empty otherwise
+  string definition_digest = 39;        // The job's definition digest when generated (#671), passed to `cigen hash --definition-digest`
+  bool rust_channels = 42;              // Whether the job's modules float a Rust channel, whose manifest a plan hands it (`CIGEN_RUST_CHANNELS`)
+  reserved 4, 14;                      // packages, package_specs: replaced by modules
+}
+
+// `runner_speedups:` as resolved for one job: the top level, its workflow, then the job.
+message RunnerSpeedups {
+  bool nodiscard = 1;                   // Remount / without online discard
+  bool git = 2;                         // git config --system checkout.workers 0
+  bool apt = 3;                         // apt.conf.d: no translations, pdiffs, DEP-11 or CNF
+  bool docker = 4;                      // Restart Docker with overlay metacopy (the provider decides which jobs)
+  string docker_ram_disk = 5;           // With the restart, Docker's data on a tmpfs of this size; empty for none
+  bool docker_own = 6;                  // The job's own setting asks for Docker (`docker: true`, `docker_ram_disk`): restart it even when no step cigen sees uses Docker
+}
+
+// `local_clone:` as resolved for one job: the top level, its workflow, then the job.
+message LocalClone {
+  string path = 1;                      // The folder on the runner that holds the mirrors
+  uint32 timeout = 2;                   // Seconds to wait for the mirror's lock, then for its fetch
+}
+
+message MatrixRow {
+  map<string, string> values = 1;
+}
+
+message MatrixValue {
+  repeated string values = 1;
+}
+
+message Step {
+  oneof step_type {
+    RunStep run = 1;
+    UsesStep uses = 2;
+    RestoreCacheStep restore_cache = 3;
+    SaveCacheStep save_cache = 4;
+    CustomStep custom = 5;
+  }
+}
+
+message RunStep {
+  string name = 1;
+  string command = 2;
+  map<string, string> env = 3;
+  string if = 4;
+  map<string, string> extra = 5;       // Other keys (serialized values), passed through untouched
+}
+
+message UsesStep {
+  string name = 1;
+  string module = 2;                   // e.g., "lang/ruby@~1.2"
+  map<string, string> with = 3;        // Parameters
+  string if = 4;
+  map<string, string> extra = 5;       // Other keys (serialized values), passed through untouched
+}
+
+message RestoreCacheStep {
+  string name = 1;
+  string key = 2;
+  repeated string keys = 3;
+  repeated string restore_keys = 4;
+  map<string, string> extra = 5;
+}
+
+message SaveCacheStep {
+  string name = 1;
+  string key = 2;
+  repeated string paths = 3;
+  map<string, string> extra = 4;
+}
+
+message CustomStep {
+  string kind = 1;
+  string yaml = 2;
+}
+
+message SkipConfig {
+  repeated string paths_unmodified = 1;
+  repeated string env = 2;
+  repeated string branch = 3;
+}
+
+message CacheDefinition {
+  repeated string paths = 1;
+  repeated string key_parts = 2;
+  string backend = 3;
+}
+
+message RunnerDefinition {
+  map<string, string> provider_config = 1;  // Provider-specific config
+}
+
+message CommandDefinition {
+  string description = 1;
+  map<string, CommandParameter> parameters = 2;
+  repeated Step steps = 3;
+  map<string, string> extra = 4;
+}
+
+message CommandParameter {
+  string type = 1;
+  string description = 2;
+  string default_yaml = 3;
+  map<string, string> extra = 4;
+}
+
+message OutputConfig {
+  string provider = 1;
+  string path = 2;
+  string description = 3;
+}
+
+message PlanResult {
+  repeated Resource resources = 1;   // Jobs, steps, caches, secrets
+  repeated Dependency deps = 2;      // Resource dependencies
+  repeated Diagnostic diagnostics = 3;
+}
+
+// Generic resource type that plugins propose
+message Resource {
+  string id = 1;                       // Unique identifier
+  ResourceType type = 2;
+  map<string, string> attributes = 3;  // Type-specific attributes (JSON-encoded)
+  map<string, string> metadata = 4;    // Plugin metadata
+}
+
+enum ResourceType {
+  RESOURCE_TYPE_UNSPECIFIED = 0;
+  RESOURCE_TYPE_JOB = 1;
+  RESOURCE_TYPE_STEP = 2;
+  RESOURCE_TYPE_CACHE = 3;
+  RESOURCE_TYPE_SECRET = 4;
+  RESOURCE_TYPE_ARTIFACT = 5;
+  RESOURCE_TYPE_SERVICE = 6;
+}
+
+message Dependency {
+  string from = 1;  // Resource ID
+  string to = 2;    // Resource ID
+  DependencyType type = 3;
+}
+
+enum DependencyType {
+  DEPENDENCY_TYPE_UNSPECIFIED = 0;
+  DEPENDENCY_TYPE_REQUIRES = 1;     // Hard dependency (must run before)
+  DEPENDENCY_TYPE_OPTIONAL = 2;     // Soft dependency (prefer before)
+  DEPENDENCY_TYPE_CONFLICTS = 3;    // Cannot coexist
+}
+
+// ============================================================================
+// Generation Phase
+// ============================================================================
+
+message GenerateRequest {
+  string target = 1;                        // "github", "circleci", etc.
+  repeated Resource graph = 2;              // Final resolved DAG
+  map<string, bytes> work_signatures = 3;   // Job hash map for skip logic
+  CigenSchema schema = 4;                   // Original schema for reference
+  map<string, string> facts = 5;            // Facts from detect phase
+}
+
+message GenerateResult {
+  repeated Fragment fragments = 1;
+  repeated Diagnostic diagnostics = 2;
+}
+
+message Fragment {
+  string path = 1;              // ".github/workflows/ci.yml"
+  string content = 2;           // YAML/JSON content
+  MergeStrategy strategy = 3;   // How to merge this fragment
+  int32 order = 4;              // For APPEND strategy
+  string format = 5;            // "yaml", "json", "text"
+}
+
+enum MergeStrategy {
+  MERGE_STRATEGY_UNSPECIFIED = 0;
+  MERGE_STRATEGY_REPLACE = 1;  // Replace entire file
+  MERGE_STRATEGY_MERGE = 2;    // Deep merge with existing
+  MERGE_STRATEGY_APPEND = 3;   // Append to existing
+}
+
+// ============================================================================
+// Validation Phase
+// ============================================================================
+
+message ValidateRequest {
+  repeated Fragment rendered = 1;
+  CigenSchema schema = 2;
+}
+
+message ValidateResult {
+  repeated Diagnostic diagnostics = 1;
+}
+
+message Diagnostic {
+  Level level = 1;
+  string code = 2;        // "SECURITY_001"
+  string title = 3;
+  string message = 4;
+  string fix_hint = 5;    // Actionable suggestion
+  SourceLocation loc = 6;
+
+  enum Level {
+    LEVEL_UNSPECIFIED = 0;
+    LEVEL_ERROR = 1;
+    LEVEL_WARNING = 2;
+    LEVEL_INFO = 3;
+  }
+}
+
+message SourceLocation {
+  string file = 1;
+  uint32 line = 2;
+  uint32 column = 3;
+  string snippet = 4;
+}
+
+// ============================================================================
+// Preflight Phase (Optional)
+// ============================================================================
+
+message PreflightRequest {
+  string job_id = 1;
+  RepoState repo_state = 2;
+  bytes previous_signature = 3;
+}
+
+message RepoState {
+  string commit_sha = 1;
+  repeated FileChange changes = 2;
+  map<string, string> env = 3;
+}
+
+message FileChange {
+  string path = 1;
+  ChangeType type = 2;
+  bytes checksum = 3;
+
+  enum ChangeType {
+    CHANGE_TYPE_UNSPECIFIED = 0;
+    CHANGE_TYPE_ADDED = 1;
+    CHANGE_TYPE_MODIFIED = 2;
+    CHANGE_TYPE_DELETED = 3;
+  }
+}
+
+message PreflightResult {
+  bool should_run = 1;
+  string reason = 2;          // "files_changed", "forced", etc.
+  bytes new_signature = 3;
+}
+
+// ============================================================================
+// Plugin Service Definition
+// ============================================================================
+
+service Plugin {
+  // Handshake
+  rpc Handshake(Hello) returns (PluginInfo);
+
+  // Hook methods
+  rpc Detect(DetectRequest) returns (DetectResult);
+  rpc Plan(PlanRequest) returns (PlanResult);
+  rpc Generate(GenerateRequest) returns (GenerateResult);
+  rpc Validate(ValidateRequest) returns (ValidateResult);
+  rpc Preflight(PreflightRequest) returns (PreflightResult);
+}

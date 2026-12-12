@@ -1,0 +1,36 @@
+provider: [github, circleci]
+workflows:
+  ci:
+    github:
+      on:
+        push:
+          branches: [main]
+    jobs:
+      test:
+        image: cimg/rust:current
+        modules:
+          - rust
+          - kache
+        inputs: ["src/**"]
+        steps:
+          - run: cargo test
+      release:
+        image: cimg/rust:current
+        modules:
+          - rust
+          - kache: { save_branch: release }
+        inputs: ["src/**"]
+        steps:
+          - run: cargo build --release
+      shared:
+        image: cimg/rust:current
+        modules:
+          - rust
+          - kache:
+              remote:
+                bucket: build-cache
+                region: auto
+                endpoint: https://example.r2.cloudflarestorage.com
+        inputs: ["src/**"]
+        steps:
+          - run: cargo build

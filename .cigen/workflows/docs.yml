@@ -1,0 +1,22 @@
+github:
+  on:
+    push:
+      branches: [main]
+      paths:
+        - "docs/**"
+        - "install.sh"
+        - "Cargo.toml"
+        - ".github/workflows/docs.yml"
+    pull_request:
+      paths:
+        - "docs/**"
+        - "install.sh"
+        - "Cargo.toml"
+        - ".github/workflows/docs.yml"
+  permissions:
+    contents: read
+    pages: write
+    id-token: write
+  concurrency:
+    group: "pages-${{ github.ref }}"
+    cancel-in-progress: false

@@ -1,0 +1,19 @@
+//! Uploads by jobs outside the needed ones (#579 review): any of them may supply a download of
+//! the name, so cigen must see each one. An upload action is matched by owner and repository
+//! without case, as GitHub resolves them, with its sub-actions and `upload-pages-artifact`. A
+//! local action uploads by its own upload steps when it's a composite action, read from the
+//! project (`local.rs`); any other may upload anything. A remote action that uploads by itself, or
+//! `actions/github-script` calling `@actions/artifact`, isn't seen.
+
+/// The default artifact name of the upload action `uses` names, or `""` for an upload action
+/// whose default cigen doesn't know. `None` when it isn't one.
+pub(super) fn upload_action(uses: &str) -> Option<&'static str> {
+    let action = crate::action_inputs::action(uses);
+    match action.as_str() {
+        "actions/upload-artifact" => Some("artifact"),
+        "actions/upload-artifact/merge" => Some("merged-artifacts"),
+        "actions/upload-pages-artifact" => Some("github-pages"),
+        other if other.starts_with("actions/upload-artifact/") => Some(""),
+        _ => None,
+    }
+}

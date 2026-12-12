@@ -1,0 +1,199 @@
+//! One job in the main config, and the checkout step every job starts with.
+use crate::context::{CircleciContext, JobVariant};
+use crate::gate::marker_steps;
+use crate::install::install_step;
+use crate::options::CheckoutConfig;
+use crate::passes::{ToolchainCheck, hash_step, record_steps, records_itself};
+use crate::steps::convert_steps_list;
+use crate::yaml::parse_yaml_value;
+use anyhow::{Result, bail};
+use cigen::plugin::protocol::JobDefinition;
+use serde_yaml::{Mapping, Value};
+
+pub(crate) fn convert_job(
+    variant: &JobVariant,
+    context: &CircleciContext,
+) -> Result<Option<Value>> {
+    let job = variant.job;
+
+    // Skip approval jobs in definition list (they only appear in workflows)
+    if let Some(extra_type) = job.extra.get("type")
+        && let Ok(val) = parse_yaml_value(extra_type)
+        && val.as_str() == Some("approval")
+    {
+        return Ok(None);
+    }
+
+    let mut map = job_settings(job, context)?;
+    let mut steps = vec![build_checkout_invocation(&context.checkout)];
+    let planned = records_itself(job, context)?;
+    if planned {
+        steps.push(install_step(&context.version));
+        steps.push(hash_step(job, context));
+    }
+    steps.extend(convert_steps_list(&job.steps)?);
+    steps.extend(marker_steps(job));
+    if planned {
+        let check = if job.modules_digest.is_empty() {
+            ToolchainCheck::None
+        } else {
+            ToolchainCheck::Own
+        };
+        steps.extend(record_steps(
+            job,
+            check,
+            context.store.as_ref(),
+            crate::tag_pipelines::any(&context.triggers),
+        ));
+    } else if crate::recorder::has_recorder(job, context)? && !job.modules_digest.is_empty() {
+        // Its recorder checks each container's toolchains.
+        steps.extend(crate::toolchains::persist_steps(job));
+    }
+    map.insert(Value::String("steps".into()), Value::Sequence(steps));
+
+    Ok(Some(Value::Mapping(map)))
+}
+
+/// Everything in the job's definition but its steps: its images and services, environment,
+/// executor, resource class, parallelism and the rest of its `circleci:` block (`job_keys.rs`).
+pub(crate) fn job_settings(job: &JobDefinition, context: &CircleciContext) -> Result<Mapping> {
+    let mut map = Mapping::new();
+
+    let mut docker_entries = Vec::new();
+    if let Some(image) = crate::job_keys::docker_image(job) {
+        let mut image_map = Mapping::new();
+        image_map.insert(Value::String("image".into()), Value::String(image.into()));
+        docker_entries.push(Value::Mapping(image_map));
+    }
+
+    if !job.services.is_empty() {
+        for service in &job.services {
+            if let Some(definition) = context.services.get(service) {
+                let mut service_map = Mapping::new();
+                service_map.insert(
+                    Value::String("image".into()),
+                    Value::String(definition.image.clone()),
+                );
+                for (key, value) in [
+                    ("entrypoint", &definition.entrypoint),
+                    ("command", &definition.command),
+                ] {
+                    if let Some(value) = value {
+                        service_map.insert(Value::String(key.into()), value.clone());
+                    }
+                }
+                if let Some(env) = &definition.environment {
+                    service_map.insert(
+                        Value::String("environment".into()),
+                        Value::Mapping(env.clone()),
+                    );
+                }
+                if let Some(credentials) = &definition.credentials {
+                    service_map.insert(
+                        Value::String("auth".into()),
+                        Value::Mapping(credentials.clone()),
+                    );
+                }
+                docker_entries.push(Value::Mapping(service_map));
+            } else {
+                bail!(
+                    "Unknown CircleCI service '{service}' referenced by job '{}'",
+                    job.id
+                );
+            }
+        }
+    }
+
+    if !docker_entries.is_empty() {
+        map.insert(
+            Value::String("docker".into()),
+            Value::Sequence(docker_entries),
+        );
+    }
+
+    let mut env_map = Mapping::new();
+    if !job.env.is_empty() {
+        for (key, value) in &job.env {
+            env_map.insert(Value::String(key.clone()), Value::String(value.clone()));
+        }
+    }
+
+    if !env_map.is_empty() {
+        map.insert(Value::String("environment".into()), Value::Mapping(env_map));
+    }
+
+    if !job.runner.is_empty() {
+        map.insert(
+            Value::String("executor".into()),
+            Value::String(job.runner.clone()),
+        );
+    }
+
+    if let Some(resource_class_value) = job.extra.get("resource_class") {
+        let val = parse_yaml_value(resource_class_value)?;
+        map.insert(Value::String("resource_class".into()), val);
+    }
+
+    if job.extra.contains_key("parallelism") {
+        map.insert(
+            Value::String("parallelism".into()),
+            crate::passes::parallelism(job)?.into(),
+        );
+    }
+    crate::job_keys::add_job_keys(job, &mut map)?;
+
+    Ok(map)
+}
+
+pub(crate) fn build_checkout_invocation(config: &CheckoutConfig) -> Value {
+    if !config.shallow
+        && config.fetch_options.is_none()
+        && config.tag_fetch_options.is_none()
+        && config.clone_options.is_none()
+        && !config.keyscan_github
+        && !config.keyscan_gitlab
+        && !config.keyscan_bitbucket
+    {
+        return Value::String("checkout".into());
+    }
+
+    let mut params = Mapping::new();
+
+    if let Some(clone) = &config.clone_options {
+        params.insert(
+            Value::String("clone_options".into()),
+            Value::String(clone.clone()),
+        );
+    }
+
+    if let Some(fetch) = &config.fetch_options {
+        params.insert(
+            Value::String("fetch_options".into()),
+            Value::String(fetch.clone()),
+        );
+    }
+
+    if let Some(tag_fetch) = &config.tag_fetch_options {
+        params.insert(
+            Value::String("tag_fetch_options".into()),
+            Value::String(tag_fetch.clone()),
+        );
+    }
+
+    if config.keyscan_github {
+        params.insert(Value::String("keyscan_github".into()), Value::Bool(true));
+    }
+    if config.keyscan_gitlab {
+        params.insert(Value::String("keyscan_gitlab".into()), Value::Bool(true));
+    }
+    if config.keyscan_bitbucket {
+        params.insert(Value::String("keyscan_bitbucket".into()), Value::Bool(true));
+    }
+
+    let mut wrapper = Mapping::new();
+    wrapper.insert(
+        Value::String("cigen_shallow_checkout".into()),
+        Value::Mapping(params),
+    );
+    Value::Mapping(wrapper)
+}

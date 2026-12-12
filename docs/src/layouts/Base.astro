@@ -1,0 +1,97 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource-variable/space-grotesk';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/tokens.css';
+import '../styles/base.css';
+import '../styles/chrome.css';
+import CommandPalette from '../components/CommandPalette.astro';
+import Footer from '../components/Footer.astro';
+import Nav from '../components/Nav.astro';
+import { BASE_PATH } from '../lib/docs';
+import { CARD_HEIGHT, CARD_WIDTH } from '../lib/og-card';
+import { SITE_NAME, cardKey, jsonLdScript, siteUrl } from '../lib/seo';
+
+interface Props {
+  title: string;
+  description: string;
+  /** The page's Markdown copy, linked as an alternate for agents. */
+  markdownPath?: string;
+  /** 'article' for blog posts, case studies and compare pages. */
+  type?: 'website' | 'article';
+  /** schema.org objects, each written as a JSON-LD script. */
+  jsonLd?: Record<string, unknown>[];
+}
+
+const { title, description, markdownPath, type = 'website', jsonLd = [] } = Astro.props;
+const base = BASE_PATH;
+const canonical = new URL(Astro.url.pathname, Astro.site);
+// Every page has a generated social card (src/pages/og/); check-seo fails the build when one is missing.
+const image = siteUrl(Astro.site, `/og/${cardKey(Astro.url.pathname)}.png`);
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" type="image/png" href={`${base}/favicon-96x96.png`} sizes="96x96" />
+    <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`} />
+    <link rel="shortcut icon" href={`${base}/favicon.ico`} />
+    <link rel="apple-touch-icon" sizes="180x180" href={`${base}/apple-touch-icon.png`} />
+    <meta name="apple-mobile-web-app-title" content="cigen" />
+    <link rel="manifest" href={`${base}/site.webmanifest`} />
+    {
+      markdownPath && (
+        <link rel="alternate" type="text/markdown" href={`${base}${markdownPath}`} />
+      )
+    }
+    <link rel="help" type="text/plain" href={`${base}/llms.txt`} title="llms.txt" />
+    <link rel="sitemap" href={`${base}/sitemap-index.xml`} />
+    <link rel="alternate" type="application/rss+xml" title="cigen blog" href={`${base}/rss.xml`} />
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content={type} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={image} />
+    <meta property="og:image:width" content={String(CARD_WIDTH)} />
+    <meta property="og:image:height" content={String(CARD_HEIGHT)} />
+    <meta property="og:image:alt" content={title} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={image} />
+    {jsonLd.map((data) => <script type="application/ld+json" set:html={jsonLdScript(data)} />)}
+    <meta name="theme-color" content="#f7f9fc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f1218" media="(prefers-color-scheme: dark)" />
+    <script is:inline>
+      (() => {
+        const stored = localStorage.getItem('cigen-theme');
+        const dark = stored ? stored === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      })();
+    </script>
+    <!-- Privacy-friendly analytics by Plausible -->
+    <script is:inline async src="https://pa.docspring.com/js/pa-0THy7PnEO162JO3NIgm_j.js"></script>
+    <script is:inline>
+      window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+      plausible.init()
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <Nav />
+    <main id="main">
+      <slot />
+    </main>
+    <Footer />
+    <CommandPalette />
+    <script>
+      import '../lib/client.ts';
+    </script>
+  </body>
+</html>

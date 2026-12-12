@@ -1,0 +1,5 @@
+$schema: https://raw.githubusercontent.com/DocSpring/cigen/main/schemas/v1/cigen.schema.json
+
+provider: circleci
+workflows:
+  test: {}
