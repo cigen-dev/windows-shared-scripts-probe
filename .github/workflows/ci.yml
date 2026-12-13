@@ -30,7 +30,7 @@ jobs:
           --job windows \
           --base-dir . \
           --modules-digest 6c9e514120d381a4 \
-          --definition-digest 6cca04431c5755f6 \
+          --definition-digest 280eb7559229ccc5 \
           --toolchains "${RUNNER_TEMP:-/tmp}/cigen-toolchains.json" \
           --output job_hash \
           --cache "${RUNNER_TEMP:-/tmp}/cigen/file-hashes.json"
@@ -71,12 +71,19 @@ jobs:
       if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
     - name: Remove the project's artifacts and SNAPSHOTs from Maven's repository
       run: |
-        sh "$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-fdc83081c20ffb89.sh"
+        f="$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-fdc83081c20ffb89.sh"
+        s=$(sha256sum < "$f" 2>/dev/null || shasum -a 256 < "$f" 2>/dev/null || :)
+        if [ "${s%% *}" != 6074268d30cbddfcb62fe00af51f21508dc0311f1884feb8716c8e8b0ccfcae6 ]; then
+          echo '::error title=cigen::.github/cigen/steps/java-clean-fdc83081c20ffb89.sh is missing or differs from the script this workflow was generated with (it was edited by hand, or comes from another cigen generate). Run cigen generate and commit .github/.'
+          exit 1
+        fi
+        sh "$f"
       shell: bash
       if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
     - name: Show the line endings the checkout gave
       run: |
         git config --show-origin --get core.autocrlf
+        command -v sha256sum
         for file in .github/cigen/install.sh .github/cigen/record.sh .github/cigen/steps/*.sh; do
           if grep -q "$(printf '\r')" "$file"; then echo "CRLF: $file"; exit 1; fi
           printf '%s %s\n' "$(sha256sum < "$file" | cut -d ' ' -f 1)" "$file"
@@ -88,7 +95,13 @@ jobs:
       if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
     - name: Remove the project's artifacts and SNAPSHOTs before saving
       run: |
-        sh "$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-fdc83081c20ffb89.sh"
+        f="$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-fdc83081c20ffb89.sh"
+        s=$(sha256sum < "$f" 2>/dev/null || shasum -a 256 < "$f" 2>/dev/null || :)
+        if [ "${s%% *}" != 6074268d30cbddfcb62fe00af51f21508dc0311f1884feb8716c8e8b0ccfcae6 ]; then
+          echo '::error title=cigen::.github/cigen/steps/java-clean-fdc83081c20ffb89.sh is missing or differs from the script this workflow was generated with (it was edited by hand, or comes from another cigen generate). Run cigen generate and commit .github/.'
+          exit 1
+        fi
+        sh "$f"
       if: (steps.java_save.outputs.save == 'true' && steps.maven_cache.outputs.cache-hit != 'true') && (steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule')
       shell: bash
     - name: Save Maven's repository

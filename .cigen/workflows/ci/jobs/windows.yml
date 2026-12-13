@@ -7,6 +7,7 @@ steps:
       shell: bash
       command: |
         git config --show-origin --get core.autocrlf
+        command -v sha256sum
         for file in .github/cigen/install.sh .github/cigen/record.sh .github/cigen/steps/*.sh; do
           if grep -q "$(printf '\r')" "$file"; then echo "CRLF: $file"; exit 1; fi
           printf '%s %s\n' "$(sha256sum < "$file" | cut -d ' ' -f 1)" "$file"
