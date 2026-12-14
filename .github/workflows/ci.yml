@@ -19,12 +19,12 @@ jobs:
         persist-credentials: false
     - name: Check cigen's files
       run: |
-        cd "$GITHUB_WORKSPACE";c=sha256sum;command -v $c>/dev/null||c='shasum -a 256'
-        while read -r d f;do [ "$($c<"$f"|cut -c1-64)" = "$d" ]||{ echo "::error::cigen: $f is missing or edited, or no sha256sum or shasum: run cigen generate";exit 1;};done<<E
-        777346540efab69c55995ad87abc8eaa44c0b0ae133799553953d72748c7eb3e .github/cigen/java-restore/action.yml
-        78492b0a224b47519f9a45668e6370498d72d2153aba1ad8d04e06ebf7dd99da .github/cigen/java-save/action.yml
-        55525561f385c2aad1409add34b5c7c0b5789f6f849011ca4affaa23adb153ac .github/cigen/record.sh
-        b072f1d72f4366793229cd79eadb55f9a3a0760e477a57189c22033d635cc7c6 .github/cigen/steps/java-clean-024505c6cfa7aa0c.sh
+        cd "$GITHUB_WORKSPACE";(sha256sum -c||shasum -a 256 -c)<<E||{ echo "::error::cigen's files fail their check (above): run cigen generate";exit 1;}
+        777346540efab69c55995ad87abc8eaa44c0b0ae133799553953d72748c7eb3e  .github/cigen/java-restore/action.yml
+        78492b0a224b47519f9a45668e6370498d72d2153aba1ad8d04e06ebf7dd99da  .github/cigen/java-save/action.yml
+        ba4de7d41b5478068a8d6ae6e76a2b11cd696b713227b1ee251755eb4be585be  .github/cigen/install.sh
+        55525561f385c2aad1409add34b5c7c0b5789f6f849011ca4affaa23adb153ac  .github/cigen/record.sh
+        b072f1d72f4366793229cd79eadb55f9a3a0760e477a57189c22033d635cc7c6  .github/cigen/steps/java-clean-024505c6cfa7aa0c.sh
         E
       shell: bash
     - name: Install cigen 0.4.0
