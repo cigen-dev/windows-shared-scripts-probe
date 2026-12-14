@@ -60,3 +60,4 @@ fi
 # a remote host.
 (cd "$dir" && tar -xzf "$asset" -C bin)
 echo "$dir/bin" >> "$GITHUB_PATH"
+echo "install.sh edited by hand"
