@@ -22,4 +22,3 @@ rm -rf \
   probe/parent
 find . -type d -name '*-SNAPSHOT' -prune -exec rm -rf {} +
 find . -type f \( -name '*.lastUpdated' -o -name resolver-status.properties \) -exec rm -f {} +
-echo edited
