@@ -1,0 +1,7 @@
+image: ubuntu-latest
+inputs: ["outputs/src/**"]
+artifacts: [{ path: built }]
+steps:
+  - run:
+      name: Build
+      command: mkdir -p built && cp outputs/src/app.txt built/ && test ! -f outputs/src/fail

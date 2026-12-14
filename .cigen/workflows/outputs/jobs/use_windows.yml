@@ -1,0 +1,8 @@
+image: windows-latest
+needs: [prod]
+inputs: ["outputs/windows/**"]
+steps:
+  - run:
+      name: Use the outputs
+      shell: bash
+      command: test ! -e built && echo "windows runs after prod, with no outputs"

@@ -1,0 +1,7 @@
+image: ubuntu-latest
+needs: [prod]
+inputs: ["outputs/linux/**"]
+steps:
+  - run:
+      name: Use the outputs
+      command: echo "linux got $(cat built/app.txt)"
