@@ -1,0 +1,81 @@
+name: Build cigen for Windows and Linux
+on:
+  push:
+    branches: [build]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup target add x86_64-pc-windows-msvc
+      - name: Install protoc
+        run: |
+          set -e
+          url=https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-win64.zip
+          expected=f0c128dc0d8492eceece83bb459a4c0e316764b929ffbf1aa416357fd644edd3
+          dir="$RUNNER_TEMP/protoc"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 "$url" -o "$dir/protoc.zip"
+          actual=$(sha256sum < "$dir/protoc.zip" | cut -d ' ' -f 1)
+          test "$actual" = "$expected"
+          ZIP="$dir/protoc.zip" DEST="$dir" powershell -NoProfile -NonInteractive -Command \
+            '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:ZIP -DestinationPath $env:DEST -Force'
+          echo "$dir/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc \
+            -p cigen -p cigen-provider-github -p cigen-provider-circleci --bins
+          cargo build --release --locked --target x86_64-pc-windows-msvc \
+            --manifest-path crates/cigen-starlark/Cargo.toml --target-dir target
+      - name: Package
+        run: |
+          set -e
+          asset=cigen-x86_64-pc-windows-msvc.tar.gz
+          mkdir -p dist
+          tar -czf "dist/$asset" -C target/x86_64-pc-windows-msvc/release \
+            cigen.exe cigen-provider-github.exe cigen-provider-circleci.exe cigen-starlark.exe
+          sum=$(sha256sum < "dist/$asset" | cut -d ' ' -f 1)
+          echo "$sum  $asset" > "dist/$asset.sha256"
+          cat "dist/$asset.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cigen-windows
+          path: dist/
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the tools
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler musl-tools
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl \
+            -p cigen -p cigen-provider-github -p cigen-provider-circleci --bins
+          cargo build --release --locked --target x86_64-unknown-linux-musl \
+            --manifest-path crates/cigen-starlark/Cargo.toml --target-dir target
+      - name: Package
+        run: |
+          set -e
+          asset=cigen-x86_64-unknown-linux-musl.tar.gz
+          mkdir -p dist
+          tar -czf "dist/$asset" -C target/x86_64-unknown-linux-musl/release \
+            cigen cigen-provider-github cigen-provider-circleci cigen-starlark
+          sum=$(sha256sum < "dist/$asset" | cut -d ' ' -f 1)
+          echo "$sum  $asset" > "dist/$asset.sha256"
+          cat "dist/$asset.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cigen-linux
+          path: dist/

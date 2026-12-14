@@ -1,0 +1,48 @@
+# Runs after a tag's release is published (release_create is skipped on manual runs, so this is too).
+image: ubuntu-latest
+
+needs:
+  - release_create
+
+env:
+  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+checkout:
+  fetch-depth: 0
+
+steps:
+  - name: Extract version
+    run: |
+      VERSION=$(grep -E '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
+      echo "DOCKER_IMAGE_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+  - name: Set up QEMU
+    uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+  - name: Set up Docker Buildx
+    uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+  - name: Log in to Docker Hub
+    uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+    with:
+      username: ${{ env.DOCKERHUB_USERNAME }}
+      password: ${{ env.DOCKERHUB_TOKEN }}
+
+  - run:
+      name: Build and push multi-arch image
+      command: |
+        set -euo pipefail
+        VERSION="${{ env.DOCKER_IMAGE_VERSION }}"
+        echo "Building docspringcom/cigen:${VERSION} and :latest"
+        docker buildx build \
+          --platform linux/amd64,linux/arm64 \
+          -f Dockerfile \
+          --build-arg CIGEN_VERSION="${VERSION}" \
+          -t docspringcom/cigen:"${VERSION}" \
+          -t docspringcom/cigen:latest \
+          --push .
+
+github:
+  permissions:
+    contents: read

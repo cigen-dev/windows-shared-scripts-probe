@@ -1,0 +1,242 @@
+//! A job's hash, and what went into it. `cigen hash --job` prints the hash; `cigen explain`
+//! prints the rest. Both come from `hash_job`, so the explanation always describes the hash.
+
+use super::files::FileHasher;
+use super::hasher::JobHasher;
+use super::matrix;
+use super::pipeline::PipelineValues;
+use crate::config::{ConfigError, suggest};
+use crate::schema::CigenConfig;
+use anyhow::Result;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+mod records;
+pub use records::{
+    DeclaredInput, DerivedFile, DerivedInputs, DerivedPattern, ExcludedFiles, PatternFiles,
+    Submodule,
+};
+
+/// A job's hash and everything it covers.
+#[derive(Debug, Serialize)]
+pub struct JobHash {
+    pub job: String,
+    pub workflow: String,
+    /// The job's `inputs`, in order, with `@group`s expanded and the files each pattern matched
+    pub inputs: Vec<DeclaredInput>,
+    /// What cigen adds on top of `inputs` (see `crate::inputs`)
+    pub derived: DerivedInputs,
+    /// The jobs it `needs`, each with its own hash
+    pub needs: Vec<NeededJob>,
+    /// Hashed besides the inputs: they change what the job does
+    pub also_hashed: Vec<String>,
+    /// Whether the job runs a matrix: GitHub's own (a `strategy` in its `github:` block) or a
+    /// cigen `matrix:`. Each entry is hashed in, so each has its own hash.
+    pub runs_matrix: bool,
+    /// The matrix entry hashed in (`--matrix`), with its keys sorted
+    pub matrix_entry: Option<serde_json::Value>,
+    /// For an entry of GitHub's own matrix, the job's hash without the entry: the hash the
+    /// planner looks the whole matrix's pass up under (`cigen hash --unit-output`)
+    #[serde(skip)]
+    pub unit_hash: Option<String>,
+    /// The pipeline values the job uses, hashed in (`--pipeline-value`)
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pipeline_values: BTreeMap<String, String>,
+    pub hash: String,
+    /// The settings the job's templates touched, and where each came from
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<crate::schema::TemplateOrigin>,
+    /// Why the job never skips, though it has a hash: it gets no skip flow (`cigen::skip_flow`),
+    /// so it runs on every commit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub always_runs: Option<String>,
+    /// The exact release each Node, Python, uv or Go version resolved to (`22` → `22.12.0`;
+    /// `python:3.12` → `3.12.8`), which the planner hands the job. `cigen explain` names it in `also_hashed`.
+    #[serde(skip)]
+    pub node_releases: std::collections::BTreeMap<String, String>,
+    /// The same releases by the hash step's output a setup step reads
+    /// (`node_release_<digest>` → `22.12.0`).
+    #[serde(skip)]
+    pub release_outputs: std::collections::BTreeMap<String, String>,
+    /// The image references that name a tag (`rust:latest`), not a digest, that the job and the
+    /// jobs it needs run in or beside: their digests were resolved, and can move.
+    #[serde(skip)]
+    pub image_tags: Vec<String>,
+    /// The actions by tag or branch (`actions/setup-node@v4`), not commit, that the job and the
+    /// jobs it needs use: their commits were resolved, and can move.
+    #[serde(skip)]
+    pub action_tags: Vec<String>,
+    /// What in the job's hash, or a needed job's, is used once, as `explain` describes it: a
+    /// hash holding one never matches a pass, so the job never skips.
+    #[serde(skip)]
+    pub used_once: Vec<String>,
+    /// The checksum each Rust channel resolved to while hashing the job, its needed jobs'
+    /// included (`stable` → sha256), which the planner hands the job (`CIGEN_RUST_CHANNELS`).
+    #[serde(skip)]
+    pub rust_channels: std::collections::BTreeMap<String, String>,
+    /// The job's own Rust channels among them: the toolchains it installs, which
+    /// `cigen check-toolchains` compares with what rustup installed before the job records.
+    #[serde(skip)]
+    pub own_rust_channels: std::collections::BTreeMap<String, String>,
+    /// The commit each action's tag or branch resolved to, its needed jobs' included
+    /// (`actions/setup-node@v4` → commit), which the planner hands the job (`CIGEN_ACTION_REFS`).
+    #[serde(skip)]
+    pub action_refs: std::collections::BTreeMap<String, String>,
+    /// What each command input printed while hashing the job, its needed jobs' included, which
+    /// the planner hands the job (`CIGEN_COMMAND_OUTPUTS`).
+    #[serde(skip)]
+    pub command_outputs: std::collections::BTreeMap<String, super::command::Handed>,
+    /// What the job's own command inputs with `name:` give its steps, by name: the output
+    /// without one trailing newline, or nothing when the command failed.
+    #[serde(skip)]
+    pub command_env: std::collections::BTreeMap<String, String>,
+}
+
+/// A job that the job `needs`. Its hash is part of the job's hash.
+#[derive(Debug, Serialize)]
+pub struct NeededJob {
+    pub job: String,
+    pub hash: String,
+    /// It's in the job's `after`: hashed like a need, but the job consumes nothing from it, so a
+    /// planned run may skip it while the job runs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub after: bool,
+    /// `after_all` put it in the job's `after`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub after_all: bool,
+}
+
+/// Hashes `job_id`. `base_dir` is the project root, where patterns and step paths are looked up.
+/// `modules_digest` is the digest of the job's module expansions that its generated CI config
+/// passes (`--modules-digest`); without it, the digest this cigen computes is used. Either way
+/// it goes into the hash, with a warning when the generated one differs. `definition_digest` is
+/// the job's definition digest its generated CI config passes (`--definition-digest`): when the
+/// config now gives another, the workflow is stale (#671), and the hash is a value used once,
+/// with a warning. `matrix_entry` is the
+/// job's matrix entry as JSON (`--matrix`), mixed into its hash; for a cigen `matrix:` job, the
+/// job is hashed as that entry's instance runs it (see `matrix`). `pipeline` holds the pipeline
+/// values each job uses, mixed into its own digest (see `pipeline`).
+pub fn hash_job(
+    config: &CigenConfig,
+    job_id: &str,
+    base_dir: &Path,
+    files: &mut FileHasher,
+    modules_digest: Option<&str>,
+    definition_digest: Option<&str>,
+    matrix_entry: Option<&str>,
+    pipeline: &PipelineValues,
+) -> Result<JobHash> {
+    pipeline.check_jobs(config)?;
+    let Some(job) = config.jobs.get(job_id) else {
+        return Err(unknown_job(config, job_id).into());
+    };
+    // The workflow running this job was generated from another config (#671).
+    let stale = match definition_digest {
+        Some(generated) => {
+            let current = super::definition::definition_digest(config, job_id)?;
+            (generated != current).then(|| {
+                let warning = super::definition::stale_warning(job_id, generated, &current);
+                (job_id.to_string(), say_stale(job_id, warning))
+            })
+        }
+        None => None,
+    };
+    let cigen_matrix = job.matrix.is_some();
+    let instance;
+    let config = match matrix_entry {
+        Some(entry) if job.matrix.is_some() => {
+            instance = matrix::instance_config(config, job_id, entry)?;
+            &instance
+        }
+        _ => config,
+    };
+    // A GitHub matrix entry fills in `${{ matrix.<key> }}` in the job's images.
+    let github_entry = match matrix_entry {
+        Some(entry) if !cigen_matrix => serde_json::from_str::<serde_json::Value>(entry)
+            .ok()
+            .and_then(|value| value.as_object().cloned()),
+        _ => None,
+    };
+    // Forget what an earlier job resolved, so the record is this job's and its needs' alone.
+    let _ = super::floating::take_resolved_rust_channels();
+    let _ = super::floating::take_resolved_action_refs();
+    let _ = super::command::take_resolved_command_outputs();
+    let (digest, mut explained) = JobHasher::new(config, base_dir, files)
+        .with_pipeline_values(pipeline)
+        .with_github_matrix_entry(github_entry)
+        .with_stale_definition(stale)
+        .explain(job_id, modules_digest)?;
+    explained.rust_channels = super::floating::take_resolved_rust_channels();
+    explained.action_refs = super::floating::take_resolved_action_refs();
+    explained.command_outputs = super::command::take_resolved_command_outputs();
+    explained.runs_matrix |= cigen_matrix;
+    // A job of GitHub's own matrix: without an entry, it's hashed as one unit (what the planner
+    // looks up and the gate records); an entry also writes that hash (`--unit-output`).
+    let github_matrix = !cigen_matrix
+        && job
+            .github
+            .as_ref()
+            .is_some_and(|block| block.contains_key("strategy"));
+    if github_matrix {
+        let unit = hex::encode(matrix::unit_hash(&digest));
+        explained.unit_hash = Some(unit.clone());
+        if matrix_entry.is_none() {
+            explained.hash = unit;
+        }
+    }
+    if let Some(entry) = matrix_entry {
+        explained.hash = hex::encode(matrix::with_matrix_entry(&digest, entry)?);
+        explained.matrix_entry = Some(serde_json::from_str(entry)?);
+    }
+    Ok(explained)
+}
+
+/// Says `warning` once in the job's log, and returns the reason its hash is used once. The
+/// used-once path prints that reason on stderr as a warning, which carries `warning` itself
+/// everywhere but GitHub Actions. There `warning` is an annotation, which the run's summary
+/// lists, and the reason only points at it, so the summary shows one.
+fn say_stale(job_id: &str, warning: String) -> String {
+    if std::env::var("GITHUB_ACTIONS").is_ok_and(|value| value == "true") {
+        println!("::warning title=cigen: stale workflow::{warning}");
+        format!(
+            "job `{job_id}`'s generated workflow is older than its config (the annotation above)"
+        )
+    } else {
+        warning
+    }
+}
+
+pub(super) fn warn_on_stale_modules(job_id: &str, generated: &str, current: &str) {
+    if generated == current {
+        return;
+    }
+    let current = if current.is_empty() {
+        "nothing"
+    } else {
+        current
+    };
+    let message = format!(
+        "job `{job_id}`'s CI config was generated with modules digest {generated}, \
+         but its modules now generate different steps (digest {current}). Regenerate the CI \
+         config with the cigen version CI runs; until then the job runs the steps generated \
+         before."
+    );
+    crate::report::warn(
+        "stale_modules",
+        message.clone(),
+        format!("warning: {message}"),
+    );
+}
+
+fn unknown_job(config: &CigenConfig, job_id: &str) -> ConfigError {
+    let ids: Vec<&str> = config.jobs.keys().map(String::as_str).collect();
+    let error = ConfigError::new(
+        crate::config::ErrorCode::UnknownJob,
+        format!("there's no job named `{job_id}`"),
+    );
+    match suggest::closest(job_id, &ids) {
+        Some(close) => error.suggest(format!("did you mean `{close}`?")),
+        None => error.suggest(format!("Jobs: {}.", ids.join(", "))),
+    }
+}

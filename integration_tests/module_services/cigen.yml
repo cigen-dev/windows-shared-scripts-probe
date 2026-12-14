@@ -1,0 +1,38 @@
+provider: [github, circleci]
+workflows:
+  ci:
+    github:
+      on:
+        push:
+          branches: [main]
+    jobs:
+      test:
+        image: cimg/base:current
+        modules:
+          - services: { postgres: "17", redis: "7.4" }
+        inputs: ["src/**"]
+        steps:
+          - run: psql -c 'select 1' && sh src/ping-redis.sh
+      # Each entry of the matrix runs its own Postgres, under the same name.
+      migrate:
+        image: cimg/base:current
+        matrix:
+          postgres: ["16", "17"]
+        modules:
+          - services: { postgres: "${{ matrix.postgres }}" }
+        inputs: ["src/**"]
+        steps:
+          # psql's SQL on the command line: cigen reads it, where `-f` names a file of commands
+          # it doesn't.
+          - run: psql -v ON_ERROR_STOP=1 -c 'create table users (id serial primary key)'
+      mysql:
+        image: cimg/base:current
+        modules:
+          # A digest pins the image exactly; a tag can move without the job rerunning.
+          - services:
+              mysql:
+                image: mysql:8.4@sha256:0000000000000000000000000000000000000000000000000000000000000000
+                env: { MYSQL_DATABASE: app_test }
+        inputs: ["src/**"]
+        steps:
+          - run: mysql -e 'select 1'

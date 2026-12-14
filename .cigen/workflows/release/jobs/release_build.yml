@@ -1,0 +1,156 @@
+# Builds cigen and both providers for one target and packs them as cigen-<target>.tar.gz with a
+# .sha256 beside it. These names are a contract: install.sh and the generated install step
+# download them. Each native build is installed with install.sh and run before it's uploaded.
+# Every run step says `shell: bash`: on Windows that's Git Bash, where GitHub would otherwise use
+# PowerShell.
+image: ${{ matrix.os }}
+
+# wait-for-checks.js gives up after 30 minutes by default, and CI can take longer: wait up to 60.
+env:
+  CIGEN_WAIT_CHECKS_ATTEMPTS: "360"
+
+checkout:
+  fetch-depth: 0
+  fetch-tags: true
+
+steps:
+  - name: Wait for required checks
+    uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+    with:
+      script: |
+        const script = require('./.github/wait-for-checks.js');
+        await script({ github, context, core, checks: ["cigen_gate"] });
+
+  - run:
+      name: Install Rust
+      shell: bash
+      command: |
+        set -e
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        # Installs the toolchain rust-toolchain.toml pins, with this target.
+        rustup target add "${{ matrix.target }}"
+
+  - run:
+      name: Install build dependencies
+      shell: bash
+      command: |
+        set -e
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler musl-tools
+        elif [ "$RUNNER_OS" = "macOS" ]; then
+          brew install protobuf
+        else
+          # protoc 36.2's win64 archive (it runs emulated on Arm), checked against the SHA-256
+          # GitHub lists for the release asset (its `digest`, from the releases API).
+          url=https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-win64.zip
+          expected=f0c128dc0d8492eceece83bb459a4c0e316764b929ffbf1aa416357fd644edd3
+          dir="$RUNNER_TEMP/protoc"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 "$url" -o "$dir/protoc.zip"
+          # From stdin: given a path with `\` in it (RUNNER_TEMP is D:\a\_temp), sha256sum puts a
+          # `\` before the hash.
+          actual=$(sha256sum < "$dir/protoc.zip" | cut -d ' ' -f 1)
+          if [ "$actual" != "$expected" ]; then
+            echo "protoc archive doesn't match its pinned checksum (got $actual)" >&2
+            exit 1
+          fi
+          # PowerShell's Expand-Archive, not unzip: windows-2025 image 20261207 has no unzip in
+          # Git Bash (Windows PowerShell's Expand-Archive ships with Windows).
+          # shellcheck disable=SC2016 # PowerShell expands $env:ZIP, not bash
+          ZIP="$dir/protoc.zip" DEST="$dir" powershell -NoProfile -NonInteractive -Command \
+            '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:ZIP -DestinationPath $env:DEST -Force'
+          echo "$dir/bin" >> "$GITHUB_PATH"
+        fi
+
+  - run:
+      name: Build
+      shell: bash
+      command: |
+        cargo build --release --locked --target "${{ matrix.target }}" \
+          -p cigen -p cigen-provider-github -p cigen-provider-circleci --bins
+        cargo build --release --locked --target "${{ matrix.target }}" \
+          --manifest-path crates/cigen-starlark/Cargo.toml --target-dir target
+
+  - run:
+      name: Package
+      shell: bash
+      command: |
+        set -e
+        asset="cigen-${{ matrix.target }}.tar.gz"
+        exe=""
+        if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+        mkdir -p dist
+        tar -czf "dist/$asset" -C "target/${{ matrix.target }}/release" \
+          "cigen$exe" "cigen-provider-github$exe" "cigen-provider-circleci$exe" "cigen-starlark$exe"
+        # Git Bash has sha256sum and no shasum; macOS has shasum.
+        if command -v sha256sum >/dev/null 2>&1; then
+          sum=$(sha256sum < "dist/$asset" | cut -d ' ' -f 1)
+        else
+          sum=$(shasum -a 256 < "dist/$asset" | cut -d ' ' -f 1)
+        fi
+        echo "$sum  $asset" > "dist/$asset.sha256"
+        cat "dist/$asset.sha256"
+
+  - run:
+      name: Check the archive with install.sh
+      shell: bash
+      # The x86_64 macOS build can't run on an arm64 runner.
+      if: matrix.target != 'x86_64-apple-darwin'
+      command: |
+        set -e
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          for bin in cigen cigen-starlark; do
+            file "target/${{ matrix.target }}/release/$bin" | grep -E 'static(ally|-pie) linked'
+          done
+        fi
+        dist="$PWD/dist"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          # Git Bash's curl wants file:///D:/a/..., not the /d/a/... that $PWD says.
+          dist="/$(cygpath -m "$dist")"
+        fi
+        CIGEN_DOWNLOAD_URL="file://$dist" CIGEN_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+        "$RUNNER_TEMP/bin/cigen" --version
+        exe=""
+        if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+        test -x "$RUNNER_TEMP/bin/cigen-starlark$exe"
+        # Generated in a copy of the fixture's config, in place (no --output), so each file's
+        # `# Source:` line is `.cigen`, as the checked-in files have it: with --output elsewhere
+        # it names the config's path from there.
+        fixture=integration_tests/circleci_node_simple_inline
+        mkdir -p "$RUNNER_TEMP/fx"
+        cp -R "$fixture/.cigen" "$RUNNER_TEMP/fx/"
+        CIGEN_SKIP_CIRCLECI_CLI=1 "$RUNNER_TEMP/bin/cigen" generate --config "$RUNNER_TEMP/fx/.cigen"
+        # The checkout has CRLF on Windows (core.autocrlf); cigen writes LF.
+        diff --strip-trailing-cr -r "$fixture/.circleci" "$RUNNER_TEMP/fx/.circleci"
+
+  - name: Upload
+    uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+    with:
+      name: cigen-${{ matrix.target }}
+      path: dist/
+      if-no-files-found: error
+
+github:
+  permissions:
+    contents: read
+  strategy:
+    fail-fast: false
+    matrix:
+      include:
+        - os: ubuntu-latest
+          target: x86_64-unknown-linux-musl
+        - os: ubuntu-24.04-arm
+          target: aarch64-unknown-linux-musl
+        - os: macos-latest
+          target: aarch64-apple-darwin
+        - os: macos-latest
+          target: x86_64-apple-darwin
+        - os: windows-latest
+          target: x86_64-pc-windows-msvc
+        - os: windows-11-arm
+          target: aarch64-pc-windows-msvc

@@ -1,0 +1,78 @@
+# Sourced by `scripts/on-dev clean --merged`, with its variables (`boxes`, `machine`) and functions (`place`, `on`).
+# shellcheck shell=sh
+
+# `clean --merged`: on every box, the copies this machine made (`.on-dev-owner`) of worktrees that are `finished`,
+# unless a lease names the copy. A copy with no owner, from before owners, is kept and listed.
+prune_merged() {
+  leases=$(fleetlayer lease list 2> /dev/null || true)
+  tab=$(printf '\t')
+  for host in $(printf '%s\n' "$boxes" | awk '{print $1}'); do
+    place
+    on "for c in '$root/checkouts'/*; do
+      [ -d \"\$c\" ] || continue
+      printf '%s\t' \"\${c##*/}\"
+      if [ -f \"\$c/.on-dev-owner\" ]; then tr '\\n' '\\t' < \"\$c/.on-dev-owner\"; else printf -; fi
+      echo
+    done" | while IFS=$tab read -r copy_name owner tree _; do
+      if [ "$owner" = - ]; then
+        size=$(on "du -sh '$root/checkouts/$copy_name'" < /dev/null | cut -f1)
+        echo "scripts/on-dev: keeping $copy_name on $host ($size): it names no worktree; delete it by hand if it's done"
+        continue
+      fi
+      [ "$owner" = "$machine" ] || continue
+      printf '%s\n' "$leases" | grep -qF "($copy_name)" && continue
+      finished "$tree" || continue
+      echo "scripts/on-dev: removing $copy_name on $host"
+      on "rm -rf '$root/checkouts/$copy_name' '$root/tmp/$copy_name'" < /dev/null
+    done
+    prune_targets
+  done
+}
+
+# This machine's workers' targets on the box `host` (their `.on-dev-owner` names it) that no run has used for
+# CIGEN_ON_DEV_IDLE_DAYS (default 14), unless a run holds that worker's lock: here, or on the box, which any clone or
+# machine with that slot takes (`remote_run` in scripts/on-dev-box). A worker that's gone leaves its target behind.
+prune_targets() {
+  idle=${CIGEN_ON_DEV_IDLE_DAYS:-14}
+  locks=$(lock_dir)
+  on "for t in '$root/targets'/*; do
+    [ -d \"\$t\" ] && [ \"\$(cat \"\$t/.on-dev-owner\" 2> /dev/null)\" = $(quote "$machine") ] || continue
+    if [ ! -e \"\$t/.on-dev-used\" ] || [ -n \"\$(find \"\$t/.on-dev-used\" -mtime +$idle)\" ]; then echo \"\${t##*/}\"; fi
+  done" < /dev/null | while read -r idle_slot; do
+    pid=$(cat "$locks/$host-$idle_slot/pid" 2> /dev/null || true)
+    [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && continue
+    gone=$(on "t='$root/targets/$idle_slot'
+      if command -v flock > /dev/null; then
+        mkdir -p '$root/locks'
+        flock -n '$root/locks/$idle_slot' rm -rf \"\$t\" || exit 0
+      else
+        rm -rf \"\$t\"
+      fi
+      echo gone" < /dev/null)
+    [ "$gone" = gone ] || continue
+    echo "scripts/on-dev: removed the target of $idle_slot on $host: no run has used it for $idle days"
+  done
+}
+
+# Whether the worktree at `$1` is gone (no checkout of its own there), or done: not a main checkout, clean, merged
+# into its repository's origin/main but not its tip (a worktree just branched keeps its warm copy), and unlocked.
+finished() {
+  [ "$(git -C "$1" rev-parse --show-toplevel 2> /dev/null)" = "$1" ] || return 0
+  [ "$(git -C "$1" rev-parse --path-format=absolute --git-dir --git-common-dir | sort -u | wc -l)" -eq 2 ] || return 1
+  git -C "$1" fetch -q origin main 2> /dev/null < /dev/null || true
+  head=$(git -C "$1" rev-parse HEAD)
+  [ "$head" != "$(git -C "$1" rev-parse origin/main 2> /dev/null)" ] &&
+    git -C "$1" merge-base --is-ancestor "$head" origin/main 2> /dev/null &&
+    [ -z "$(git -C "$1" status --porcelain 2> /dev/null)" ] &&
+    ! locked "$1"
+}
+
+# Whether a live process holds a lock for a run from the checkout `$1` (`lock` in scripts/on-dev-box).
+locked() {
+  locks=$(lock_dir)
+  for held in "$locks"/*; do
+    [ -f "$held/pid" ] && [ "$(cat "$held/dir" 2> /dev/null)" = "$1" ] &&
+      kill -0 "$(cat "$held/pid")" 2> /dev/null && return 0
+  done
+  return 1
+}

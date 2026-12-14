@@ -1,0 +1,95 @@
+# A workflow planned before any job starts (`skip: planner`): the planner skips jobs that
+# passed with the same inputs, and `cigen_gate` is the one required check.
+provider: github
+# Runs under `act` too: its jobs install Node for their actions there.
+act:
+  node: true
+workflows:
+  ci:
+    skip: planner
+    # A manual run gets a `cigen_force` input: cigen declares it, and `true` runs every job.
+    github:
+      on:
+        merge_group: {}
+        pull_request: {}
+        push: { branches: [main] }
+        workflow_dispatch: {}
+    jobs:
+      build:
+        image: rust:latest
+        inputs: ["src/**", "Cargo.*"]
+        steps:
+          - run: cargo build
+      test:
+        image: rust:latest
+        needs: [build]
+        inputs: ["src/**", "tests/**"]
+        github:
+          if: github.actor != 'dependabot[bot]'
+        # A stand-in: runs in place of `test` when the plan skips it, with the hash and the commit
+        # that passed in `CIGEN_SKIPPED_HASH` and `CIGEN_SKIPPED_PASSED_SHA`.
+        when_skipped:
+          steps:
+            - run: echo "skipped at $CIGEN_SKIPPED_HASH, passed at $CIGEN_SKIPPED_PASSED_SHA"
+        steps:
+          - run: cargo test
+      lint:
+        image: rust:latest
+        skip: in_job
+        inputs: ["src/**"]
+        # In the job: its steps after the skip read the marker for the commit.
+        when_skipped:
+          steps:
+            - run: echo "skipped at $CIGEN_SKIPPED_HASH, passed at $CIGEN_SKIPPED_PASSED_SHA"
+        steps:
+          - run: cargo clippy
+      platforms:
+        image: ubuntu-latest
+        needs: [build]
+        inputs: ["src/**"]
+        github:
+          strategy:
+            matrix:
+              target: [x86_64, aarch64]
+        env:
+          TARGET: ${{ matrix.target }}
+        steps:
+          - run: echo "$TARGET"
+      toolchains:
+        image: rust:latest
+        inputs: ["src/**"]
+        matrix:
+          toolchain: [stable, beta]
+        steps:
+          - run: cargo +${{ matrix.toolchain }} test
+      web:
+        image: ubuntu-latest
+        inputs: ["src/**"]
+        modules:
+          # A loose version: the planner writes the release it hashed, and the job installs it.
+          - node:
+              version: "22"
+              package_manager: npm
+              install: false
+              cache: false
+        steps:
+          - run: node --version
+      package:
+        image: rust:latest
+        # Two needs: the decide step gets one `--needs` per edge.
+        needs: [build, test]
+        inputs: ["src/**"]
+        steps:
+          - run: cargo package
+      notify:
+        image: ubuntu-latest
+        needs: [test]
+        steps:
+          - run: echo notified
+      release:
+        image: ubuntu-latest
+        # Left out (no inputs), and runs after `build` without taking anything from it: it
+        # waits for the planner too, whose plan may skip `build`.
+        after: [build]
+        steps:
+          - run: echo release

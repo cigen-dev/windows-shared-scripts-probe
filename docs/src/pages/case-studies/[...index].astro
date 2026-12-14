@@ -1,0 +1,116 @@
+---
+import Base from '../../layouts/Base.astro';
+import { CASE_STUDIES_INDEX, type CaseStudy, caseStudies, caseStudyPath } from '../../lib/case-studies';
+import { href } from '../../lib/docs';
+import { breadcrumbs } from '../../lib/seo';
+import '../../styles/docs.css';
+
+// The index is built only once a study is published, so there's never an empty page to index.
+export async function getStaticPaths() {
+  const studies = await caseStudies();
+  return studies.length > 0 ? [{ params: { index: undefined }, props: { studies } }] : [];
+}
+
+interface Props {
+  studies: CaseStudy[];
+}
+
+const { studies } = Astro.props;
+// The summary draws on the ripgrep and Vite studies, so it shows only where both are built: published, or under the
+// dev server.
+const showSummary = ['ripgrep', 'vite'].every((id) => studies.some((study) => study.id === id));
+const trail = [
+  { name: 'cigen', path: '/' },
+  { name: 'Case studies', path: '/case-studies/' },
+];
+---
+
+<Base
+  markdownPath="/case-studies/index.md"
+  title={CASE_STUDIES_INDEX.title}
+  description={CASE_STUDIES_INDEX.description}
+  jsonLd={[breadcrumbs(Astro.site, trail)]}
+>
+  <div class="wrap docs docs--single">
+    <article class="docs__main">
+      <header class="docs__head">
+        <h1>Case studies</h1>
+        <p class="docs__lede">
+          Open source projects converted to cigen in our own forks, without changing the projects. Each study shows the
+          whole config, estimates how many job runs cigen would have skipped over the project's recent history, says
+          exactly how, and lists what the conversion found missing in cigen.
+        </p>
+      </header>
+      <ul class="cards">
+        {
+          studies.map((study) => (
+            <li>
+              <a href={href(caseStudyPath(study))}>
+                <strong>
+                  {study.data.title}
+                  {study.data.draft && ' (draft)'}
+                </strong>
+                <span>{study.data.description}</span>
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+      {
+        showSummary && (
+          <div class="prose">
+            <h2 id="so-far">What the case studies show so far</h2>
+            <p>Two projects, and neither number is large.</p>
+            <ul>
+              <li>
+                <a href={href('/case-studies/ripgrep/')}>ripgrep</a> has no path filter, so every job runs on every
+                push. cigen would have skipped 301 of 2,300 job runs (13.1%, assuming every run passed). Most of its
+                commits change code that every job builds.
+              </li>
+              <li>
+                <a href={href('/case-studies/vite/')}>Vite</a> already skips its test matrix with a path filter. cigen
+                would have skipped 31 of 700 job runs (4.4%, counting only passes Vite's real runs recorded), and the
+                filter skipped 42 (6.0%).
+              </li>
+            </ul>
+            <h3>Where cigen does better than a path filter</h3>
+            <ul>
+              <li>
+                It hashes what a job reads. Vite's filter skipped the tests on an edit to a template's README, which
+                one of those tests checks. cigen runs them.
+              </li>
+              <li>
+                A job whose last run failed runs again until its inputs pass. On some of Vite's docs commits, the
+                filter showed a green check over code whose last test run had failed.
+              </li>
+              <li>
+                From 0.2.1, a new Rust release reruns the jobs that install that channel through cigen's
+                <code>rust</code> module, such as ripgrep's jobs on <code>stable</code> and <code>nightly</code>. A
+                path filter sees no change.
+              </li>
+            </ul>
+            <h3>Where it doesn't yet, and what would close each gap</h3>
+            <ul>
+              <li>
+                <strong>A Node version a job installs itself isn't resolved.</strong> From 0.2.1, cigen's
+                <code>node</code> module resolves a loose version (<code>22</code>, <code>lts/*</code>) to the newest
+                release when hashing (<a href="https://github.com/DocSpring/cigen/issues/115">#115</a>). Vite installs
+                Node with its own step from a matrix value, which is hashed as written, so its config pins exact
+                versions and someone bumps them, where Vite's CI picks up each new release by itself. Installing Node
+                through the <code>node</code> module, with a cigen <code>matrix:</code> for the versions, would close
+                it.
+              </li>
+              <li>
+                <strong>A skipped job still starts a runner</strong> on GitHub Actions without the planner (in cigen's
+                own CI, a median of 28 seconds), while a job a path filter skips never starts. From 0.2.1,
+                <a href={href('/docs/skipping/#the-planner')}><code>skip: planner</code></a> decides before any job
+                starts, but it leaves out jobs that run GitHub's own matrix, such as Vite's tests. A cigen
+                <code>matrix:</code> job, whose instances are planned one by one, would close it.
+              </li>
+            </ul>
+          </div>
+        )
+      }
+    </article>
+  </div>
+</Base>

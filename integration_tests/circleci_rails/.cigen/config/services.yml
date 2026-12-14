@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: cimg/postgres:{{ postgres_version }}
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: app_test
+
+  redis:
+    image: cimg/redis:{{ redis_version }}
+
+  minio:
+    image: minio/minio:{{ minio_version }}
+    environment:
+      - MINIO_ROOT_USER=app-minio
+      - MINIO_ROOT_PASSWORD=minio123123
+    entrypoint: bash
+    command: |
+      -c 'mkdir -p /minio/app-test /minio/app-dev \
+      && minio server /minio --console-address :9001'
