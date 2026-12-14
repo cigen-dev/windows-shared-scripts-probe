@@ -11,5 +11,19 @@
   </properties>
   <modules>
     <module>lib</module>
+    <module>mod01</module>
+    <module>mod02</module>
+    <module>mod03</module>
+    <module>mod04</module>
+    <module>mod05</module>
+    <module>mod06</module>
+    <module>mod07</module>
+    <module>mod08</module>
+    <module>mod09</module>
+    <module>mod10</module>
+    <module>mod11</module>
+    <module>mod12</module>
+    <module>mod13</module>
+    <module>mod14</module>
   </modules>
 </project>

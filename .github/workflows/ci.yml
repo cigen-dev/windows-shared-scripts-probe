@@ -29,7 +29,7 @@ jobs:
         cigen hash \
           --job windows \
           --base-dir . \
-          --modules-digest 6c9e514120d381a4 \
+          --modules-digest fe52957498eb76c8 \
           --definition-digest 280eb7559229ccc5 \
           --toolchains "${RUNNER_TEMP:-/tmp}/cigen-toolchains.json" \
           --output job_hash \
@@ -71,12 +71,11 @@ jobs:
       if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
     - name: Remove the project's artifacts and SNAPSHOTs from Maven's repository
       run: |
-        f="$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-fdc83081c20ffb89.sh"
-        s=$(sha256sum < "$f" 2>/dev/null || shasum -a 256 < "$f" 2>/dev/null || :)
-        if [ "${s%% *}" != 6074268d30cbddfcb62fe00af51f21508dc0311f1884feb8716c8e8b0ccfcae6 ]; then
-          echo '::error title=cigen::.github/cigen/steps/java-clean-fdc83081c20ffb89.sh is missing or differs from the script this workflow was generated with (it was edited by hand, or comes from another cigen generate). Run cigen generate and commit .github/.'
-          exit 1
-        fi
+        f="$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-024505c6cfa7aa0c.sh"
+        c=sha256sum; command -v $c >/dev/null || c='shasum -a 256'
+        command -v "${c%% *}" >/dev/null || { echo "::error::cigen: no sha256sum or shasum to check $f"; exit 1; }
+        s=$($c 2>/dev/null < "$f") || :
+        [ "${s%% *}" = b072f1d72f4366793229cd79eadb55f9a3a0760e477a57189c22033d635cc7c6 ] || { echo "::error::cigen: $f is missing or edited: run cigen generate"; exit 1; }
         sh "$f"
       shell: bash
       if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
@@ -95,12 +94,11 @@ jobs:
       if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
     - name: Remove the project's artifacts and SNAPSHOTs before saving
       run: |
-        f="$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-fdc83081c20ffb89.sh"
-        s=$(sha256sum < "$f" 2>/dev/null || shasum -a 256 < "$f" 2>/dev/null || :)
-        if [ "${s%% *}" != 6074268d30cbddfcb62fe00af51f21508dc0311f1884feb8716c8e8b0ccfcae6 ]; then
-          echo '::error title=cigen::.github/cigen/steps/java-clean-fdc83081c20ffb89.sh is missing or differs from the script this workflow was generated with (it was edited by hand, or comes from another cigen generate). Run cigen generate and commit .github/.'
-          exit 1
-        fi
+        f="$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-024505c6cfa7aa0c.sh"
+        c=sha256sum; command -v $c >/dev/null || c='shasum -a 256'
+        command -v "${c%% *}" >/dev/null || { echo "::error::cigen: no sha256sum or shasum to check $f"; exit 1; }
+        s=$($c 2>/dev/null < "$f") || :
+        [ "${s%% *}" = b072f1d72f4366793229cd79eadb55f9a3a0760e477a57189c22033d635cc7c6 ] || { echo "::error::cigen: $f is missing or edited: run cigen generate"; exit 1; }
         sh "$f"
       if: (steps.java_save.outputs.save == 'true' && steps.maven_cache.outputs.cache-hit != 'true') && (steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule')
       shell: bash

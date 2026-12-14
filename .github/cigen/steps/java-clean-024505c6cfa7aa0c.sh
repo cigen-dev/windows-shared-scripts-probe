@@ -5,6 +5,20 @@ set -e
 cd "$HOME/.m2/repository" 2>/dev/null || exit 0
 rm -rf \
   probe/lib \
+  probe/module-number-01 \
+  probe/module-number-02 \
+  probe/module-number-03 \
+  probe/module-number-04 \
+  probe/module-number-05 \
+  probe/module-number-06 \
+  probe/module-number-07 \
+  probe/module-number-08 \
+  probe/module-number-09 \
+  probe/module-number-10 \
+  probe/module-number-11 \
+  probe/module-number-12 \
+  probe/module-number-13 \
+  probe/module-number-14 \
   probe/parent
 find . -type d -name '*-SNAPSHOT' -prune -exec rm -rf {} +
 find . -type f \( -name '*.lastUpdated' -o -name resolver-status.properties \) -exec rm -f {} +
