@@ -1,0 +1,7 @@
+image: ubuntu-latest
+inputs: ["gate/job048/**"]
+steps:
+  - run:
+      name: Check the input
+      shell: bash
+      command: test ! -e gate/job048/fail && cat gate/job048/input.txt

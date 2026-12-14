@@ -17,6 +17,17 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
+    - name: Check cigen's files
+      run: |
+        cd "$GITHUB_WORKSPACE";c=sha256sum;command -v $c>/dev/null||c='shasum -a 256'
+        while read d f;do [ "$($c<"$f"|cut -c1-64)" = "$d" ]||{ echo "::error::cigen: $f is missing or edited, or no sha256sum or shasum: run cigen generate";exit 1;};done<<E
+        777346540efab69c55995ad87abc8eaa44c0b0ae133799553953d72748c7eb3e .github/cigen/java-restore/action.yml
+        78492b0a224b47519f9a45668e6370498d72d2153aba1ad8d04e06ebf7dd99da .github/cigen/java-save/action.yml
+        ba4de7d41b5478068a8d6ae6e76a2b11cd696b713227b1ee251755eb4be585be .github/cigen/install.sh
+        55525561f385c2aad1409add34b5c7c0b5789f6f849011ca4affaa23adb153ac .github/cigen/record.sh
+        b072f1d72f4366793229cd79eadb55f9a3a0760e477a57189c22033d635cc7c6 .github/cigen/steps/java-clean-024505c6cfa7aa0c.sh
+        E
+      shell: bash
     - name: Install cigen 0.4.0
       run: |
         sh "$GITHUB_WORKSPACE/.github/cigen/install.sh" 0.4.0
@@ -29,7 +40,7 @@ jobs:
         cigen hash \
           --job windows \
           --base-dir . \
-          --modules-digest fe52957498eb76c8 \
+          --modules-digest 3dd00d59e36e59db \
           --definition-digest 280eb7559229ccc5 \
           --toolchains "${RUNNER_TEMP:-/tmp}/cigen-toolchains.json" \
           --output job_hash \
@@ -46,38 +57,14 @@ jobs:
       if: steps.job_skip_cache.outputs.cache-hit == 'true' && github.event_name != 'schedule'
       run: echo 'Job cache hit; skipping remaining steps.' && exit 0
       shell: bash
-    - name: Check whether this run saves Java's caches
-      run: |
-        echo save=true >> "$GITHUB_OUTPUT"
-      if: ((github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')) && (steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule')
-      id: java_save
-      shell: bash
-    - name: Set up Java
-      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+    - name: Set up Java and restore Maven's caches
+      uses: ./.github/cigen/java-restore
       with:
-        cache-jdk: true
-        cache-read-only: ${{ steps.java_save.outputs.save != 'true' }}
-        check-latest: true
+        check-latest: 'true'
+        clean: .github/cigen/steps/java-clean-024505c6cfa7aa0c.sh
         distribution: temurin
         java-version: ${{ steps.compute_hash.outputs.java_release_cdb4ee2aea69 || '21' }}
-      if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
-    - name: Restore Maven's repository
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        key: java-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml', '**/.mvn/wrapper/maven-wrapper.properties', '**/.mvn/extensions.xml') }}
-        path: ~/.m2/repository
-        restore-keys: java-maven-v1-${{ runner.os }}-${{ runner.arch }}-
-      id: maven_cache
-      if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
-    - name: Remove the project's artifacts and SNAPSHOTs from Maven's repository
-      run: |
-        f="$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-024505c6cfa7aa0c.sh"
-        c=sha256sum; command -v $c >/dev/null || c='shasum -a 256'
-        command -v "${c%% *}" >/dev/null || { echo "::error::cigen: no sha256sum or shasum to check $f"; exit 1; }
-        s=$($c 2>/dev/null < "$f") || :
-        [ "${s%% *}" = b072f1d72f4366793229cd79eadb55f9a3a0760e477a57189c22033d635cc7c6 ] || { echo "::error::cigen: $f is missing or edited: run cigen generate"; exit 1; }
-        sh "$f"
-      shell: bash
+      id: cigen_java
       if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
     - name: Show the line endings the checkout gave
       run: |
@@ -92,22 +79,11 @@ jobs:
     - name: Build
       run: mvn -B -q package
       if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
-    - name: Remove the project's artifacts and SNAPSHOTs before saving
-      run: |
-        f="$GITHUB_WORKSPACE/.github/cigen/steps/java-clean-024505c6cfa7aa0c.sh"
-        c=sha256sum; command -v $c >/dev/null || c='shasum -a 256'
-        command -v "${c%% *}" >/dev/null || { echo "::error::cigen: no sha256sum or shasum to check $f"; exit 1; }
-        s=$($c 2>/dev/null < "$f") || :
-        [ "${s%% *}" = b072f1d72f4366793229cd79eadb55f9a3a0760e477a57189c22033d635cc7c6 ] || { echo "::error::cigen: $f is missing or edited: run cigen generate"; exit 1; }
-        sh "$f"
-      if: (steps.java_save.outputs.save == 'true' && steps.maven_cache.outputs.cache-hit != 'true') && (steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule')
-      shell: bash
-    - name: Save Maven's repository
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - name: Save Maven's caches
+      uses: ./.github/cigen/java-save
       with:
-        key: ${{ steps.maven_cache.outputs.cache-primary-key }}
-        path: ~/.m2/repository
-      if: (steps.java_save.outputs.save == 'true' && steps.maven_cache.outputs.cache-hit != 'true') && (steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule')
+        restore: ${{ toJSON(steps.cigen_java.outputs) }}
+      if: steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule'
     - name: Record job completion
       id: cigen_record
       if: success() && (steps.job_skip_cache.outputs.cache-hit != 'true' || github.event_name == 'schedule') && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
